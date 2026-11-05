@@ -20,3 +20,8 @@ const uint16_t RMS_WINDOW = 25;  // 500ms RMS window
 
 // ===== LOGGING =====
 const uint32_t LOG_PERIOD_MS = 1000; // Log once per second
+
+// ===== TELEMETRY =====
+const uint32_t TELEM_PERIOD_MS = 1000; // Send packet every 1s
+#define TELEM_RX_PIN 16
+#define TELEM_TX_PIN 17
