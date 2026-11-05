@@ -16,3 +16,7 @@ const uint16_t RMS_WINDOW = 25;  // 500ms RMS window
 
 // ===== PINS =====
 #define PIN_LED_HAZARD 2       // Onboard LED on most ESP32 dev boards
+
+
+// ===== LOGGING =====
+const uint32_t LOG_PERIOD_MS = 1000; // Log once per second
