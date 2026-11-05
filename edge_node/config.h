@@ -6,6 +6,13 @@
 // ===== TIMING =====
 const uint32_t SAMPLE_PERIOD_MS = 20; // 50 Hz (20ms)
 
-// ==== WINDOW SIZES ===
-const uint16_t MA_WINDOW =10;//200MS moving average 
-const uint16_t RMS_WINDOW= 25;//500ms RMS window
+// ===== WINDOW SIZES =====
+const uint16_t MA_WINDOW = 10;   // 200ms moving average
+const uint16_t RMS_WINDOW = 25;  // 500ms RMS window
+
+// ===== THRESHOLDS =====
+#define THRESH_VIB_RMS 0.0150  // Hazard trigger level
+#define HYSTERESIS 0.10        // 10% below threshold to clear
+
+// ===== PINS =====
+#define PIN_LED_HAZARD 2       // Onboard LED on most ESP32 dev boards

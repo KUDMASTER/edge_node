@@ -2,35 +2,41 @@
 #include "scheduler.h"
 #include "imu_driver.h"
 #include "vibration.h"
+#include "classifier.h"
+#include "warning.h" // <-- Added
 
-// Create the mock sensor and our math filters
 MockImu imu;
 ImuSample sample;
 
 Baseline baseline;
 MovingAverage maFilter;
 RMSWindow rmsFilter;
+Threshold vibClassifier(THRESH_VIB_RMS);
 
 void readImuTask() {
   if (imu.read(sample)) {
-    // 1. Get Resultant
     float res = calculateResultant(sample.ax, sample.ay, sample.az);
-    
-    // 2. Remove gravity
     float corr = baseline.update(res);
-    
-    // 3. Smooth the data
     float filtered = maFilter.update(corr);
-    
-    // 4. Calculate RMS
     float rms = rmsFilter.update(filtered);
 
-    // Print: Time, Resultant, RMS
+    bool isHazard = vibClassifier.update(rms, sample.t);
+
+    // Set the hazard state based on the classifier
+    Hazard currentHazard = isHazard ? Hazard::VIB : Hazard::NONE;
+    
+    // Trigger the physical warning (LED/Buzzer)
+    warningSet(currentHazard);
+
     Serial.print(sample.t);
     Serial.print(",");
-    Serial.print(res, 3);
+    Serial.print(rms, 4);
     Serial.print(",");
-    Serial.println(rms, 4); // 4 decimal places for RMS
+    if (isHazard) {
+      Serial.println("HAZARD!");
+    } else {
+      Serial.println("Normal");
+    }
   }
 }
 
@@ -41,8 +47,9 @@ const size_t TASK_COUNT = sizeof(tasks) / sizeof(Task);
 
 void setup() {
   Serial.begin(115200);
+  warningBegin(); // <-- Initialize the warning module
   imu.begin();
-  Serial.println("BOOT: Sprint 2 - Vibration Processing running");
+  Serial.println("BOOT: Sprint 3 - Classification + Warning running");
 }
 
 void loop() {
