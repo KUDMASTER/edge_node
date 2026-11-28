@@ -1,59 +1,90 @@
 #include "config.h"
 #include "scheduler.h"
 #include "imu_driver.h"
+#include "gas_driver.h"
 #include "vibration.h"
 #include "classifier.h"
 #include "warning.h"
 #include "logger.h"
 #include "telemetry.h"
-#include "esp_task_wdt.h" // Include the ESP32 Watchdog library
+#include "esp_task_wdt.h"
 
 MockImu imu;
+MockGas gasSensor;
 ImuSample sample;
+GasSample gas;
+
 Baseline baseline;
 MovingAverage maFilter;
 RMSWindow rmsFilter;
+
+// Classifiers
 Threshold vibClassifier(THRESH_VIB_RMS);
+Threshold coClassifier(THRESH_CO_PPM);
+Threshold ch4Classifier(THRESH_CH4_PCTV);
 
 SerialSink serialSink;
 Logger logger(&serialSink);
+Telemetry telemetry(&Serial2); // Remember to use &Serial if testing on USB!
 
-// Use Serial2 for RS485 telemetry
-Telemetry telemetry(&Serial2);
-
+// Global state
 float latestRms = 0.0;
-bool latestHazard = false;
+float latestCO = 0.0;
+float latestCH4 = 0.0;
+Hazard currentHazard = Hazard::NONE;
 
-// --- TASK 1: Read & Process (50 Hz) ---
+// --- TASK 1: Read & Process Vibration (50 Hz) ---
 void readImuTask() {
   if (imu.read(sample)) {
     float res = calculateResultant(sample.ax, sample.ay, sample.az);
     float corr = baseline.update(res);
     float filtered = maFilter.update(corr);
     latestRms = rmsFilter.update(filtered);
-
-    latestHazard = vibClassifier.update(latestRms, sample.t);
-    Hazard currentHazard = latestHazard ? Hazard::VIB : Hazard::NONE;
-    warningSet(currentHazard);
   }
 }
 
-// --- TASK 2: Log to Serial CSV (1 Hz) ---
+// --- TASK 2: Read Gas & Classify Hazards (1 Hz) ---
+void gasAndClassifyTask() {
+  if (gasSensor.read(gas)) {
+    latestCO = gas.co_ppm;
+    latestCH4 = gas.ch4_pct;
+  }
+
+  // 1. Check Vibration
+  bool vibHazard = vibClassifier.update(latestRms, millis());
+  
+  // 2. Check Gases
+  bool coHazard = coClassifier.update(latestCO, millis());
+  bool ch4Hazard = ch4Classifier.update(latestCH4, millis());
+
+  // 3. Combine into one overall state
+  int activeCount = vibHazard + coHazard + ch4Hazard;
+  if (activeCount == 0) currentHazard = Hazard::NONE;
+  else if (activeCount > 1) currentHazard = Hazard::MULTI;
+  else if (vibHazard) currentHazard = Hazard::VIB;
+  else if (coHazard) currentHazard = Hazard::CO;
+  else if (ch4Hazard) currentHazard = Hazard::CH4;
+
+  // Trigger warning (LED/Buzzer)
+  warningSet(currentHazard);
+}
+
+// --- TASK 3: Log to Serial CSV (1 Hz) ---
 void logTask() {
   char buffer[64];
-  snprintf(buffer, sizeof(buffer), "rec,%lu,%.4f,%d", 
-           millis(), latestRms, latestHazard ? 1 : 0);
+  snprintf(buffer, sizeof(buffer), "rec,%lu,%.4f,%.2f,%.2f,%d", 
+           millis(), latestRms, latestCO, latestCH4, (int)currentHazard);
   logger.log(buffer);
 }
 
-// --- TASK 3: Send Telemetry over Serial2 (1 Hz) ---
+// --- TASK 4: Send Telemetry (1 Hz) ---
 void telemetryTask() {
-  // We pass 0.0 for CO and CH4 for now (placeholders)
-  telemetry.send(latestRms, 0.0, 0.0, latestHazard ? 1 : 0);
+  telemetry.send(latestRms, latestCO, latestCH4, (uint8_t)currentHazard);
 }
 
 Task tasks[] = {
   { SAMPLE_PERIOD_MS, 0, readImuTask },
+  { GAS_PERIOD_MS, 0, gasAndClassifyTask },
   { LOG_PERIOD_MS, 0, logTask },
   { TELEM_PERIOD_MS, 0, telemetryTask }
 };
@@ -62,32 +93,21 @@ const size_t TASK_COUNT = sizeof(tasks) / sizeof(Task);
 void setup() {
   Serial.begin(115200);
 
-  // --- NEW WATCHDOG SETUP FOR CORE v3.x ---
-  // 1. De-initialize the watchdog (it is enabled by default)
+  // Watchdog Setup (ESP32 Core v3.x)
   esp_task_wdt_deinit(); 
-
-  // 2. Create the configuration structure
-  esp_task_wdt_config_t wdt_config = {
-    .timeout_ms = 5000,      // 5 second timeout
-    .idle_core_mask = 1 << 0, // Monitor core 0
-    .trigger_panic = true    // Reboot on timeout
-  };
-
-  // 3. Initialize with the structure and add the main task
+  esp_task_wdt_config_t wdt_config = { .timeout_ms = 5000, .idle_core_mask = 1 << 0, .trigger_panic = true };
   esp_task_wdt_init(&wdt_config);
   esp_task_wdt_add(NULL);
-  // ----------------------------------------
 
   warningBegin(); 
   imu.begin();
-  telemetry.begin(); // Start Serial2
+  gasSensor.begin();
+  telemetry.begin(); 
 
-  Serial.println("BOOT: Sprint 5 - Telemetry + Watchdog running");
+  Serial.println("BOOT: Sprint 6 - Full Pipeline Integration Running");
 }
 
 void loop() {
   schedulerRun(tasks, TASK_COUNT);
-  
-  // Feed the watchdog to prevent a reboot
   esp_task_wdt_reset(); 
 }
