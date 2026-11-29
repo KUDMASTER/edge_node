@@ -18,46 +18,25 @@ Baseline baseline;
 MovingAverage maFilter;
 RMSWindow rmsFilter;
 
-// Classifiers
 Threshold vibClassifier(THRESH_VIB_RMS);
 Threshold coClassifier(THRESH_CO_PPM);
 Threshold ch4Classifier(THRESH_CH4_PCTV);
 
 SerialSink serialSink;
 Logger logger(&serialSink);
-Telemetry telemetry(&Serial2); // Remember to use &Serial if testing on USB!
+Telemetry telemetry(&Serial2); // Use &Serial if testing on USB monitor!
 
 // Global state
 float latestRms = 0.0;
 float latestCO = 0.0;
 float latestCH4 = 0.0;
+bool vibHazard = false;
+bool coHazard = false;
+bool ch4Hazard = false;
 Hazard currentHazard = Hazard::NONE;
 
-// --- TASK 1: Read & Process Vibration (50 Hz) ---
-void readImuTask() {
-  if (imu.read(sample)) {
-    float res = calculateResultant(sample.ax, sample.ay, sample.az);
-    float corr = baseline.update(res);
-    float filtered = maFilter.update(corr);
-    latestRms = rmsFilter.update(filtered);
-  }
-}
-
-// --- TASK 2: Read Gas & Classify Hazards (1 Hz) ---
-void gasAndClassifyTask() {
-  if (gasSensor.read(gas)) {
-    latestCO = gas.co_ppm;
-    latestCH4 = gas.ch4_pct;
-  }
-
-  // 1. Check Vibration
-  bool vibHazard = vibClassifier.update(latestRms, millis());
-  
-  // 2. Check Gases
-  bool coHazard = coClassifier.update(latestCO, millis());
-  bool ch4Hazard = ch4Classifier.update(latestCH4, millis());
-
-  // 3. Combine into one overall state
+// Helper to combine states
+void updateOverallHazard() {
   int activeCount = vibHazard + coHazard + ch4Hazard;
   if (activeCount == 0) currentHazard = Hazard::NONE;
   else if (activeCount > 1) currentHazard = Hazard::MULTI;
@@ -65,8 +44,34 @@ void gasAndClassifyTask() {
   else if (coHazard) currentHazard = Hazard::CO;
   else if (ch4Hazard) currentHazard = Hazard::CH4;
 
-  // Trigger warning (LED/Buzzer)
   warningSet(currentHazard);
+}
+
+// --- TASK 1: Read & Classify Vibration (50 Hz) ---
+void readImuTask() {
+  if (imu.read(sample)) {
+    float res = calculateResultant(sample.ax, sample.ay, sample.az);
+    float corr = baseline.update(res);
+    float filtered = maFilter.update(corr);
+    latestRms = rmsFilter.update(filtered);
+    
+    // Classify Vibration HERE at 50Hz!
+    vibHazard = vibClassifier.update(latestRms, millis());
+    updateOverallHazard();
+  }
+}
+
+// --- TASK 2: Read Gas & Classify Gases (1 Hz) ---
+void gasAndClassifyTask() {
+  if (gasSensor.read(gas)) {
+    latestCO = gas.co_ppm;
+    latestCH4 = gas.ch4_pct;
+  }
+  
+  // Classify gases at 1Hz
+  coHazard = coClassifier.update(latestCO, millis());
+  ch4Hazard = ch4Classifier.update(latestCH4, millis());
+  updateOverallHazard();
 }
 
 // --- TASK 3: Log to Serial CSV (1 Hz) ---
@@ -93,7 +98,6 @@ const size_t TASK_COUNT = sizeof(tasks) / sizeof(Task);
 void setup() {
   Serial.begin(115200);
 
-  // Watchdog Setup (ESP32 Core v3.x)
   esp_task_wdt_deinit(); 
   esp_task_wdt_config_t wdt_config = { .timeout_ms = 5000, .idle_core_mask = 1 << 0, .trigger_panic = true };
   esp_task_wdt_init(&wdt_config);
@@ -104,7 +108,7 @@ void setup() {
   gasSensor.begin();
   telemetry.begin(); 
 
-  Serial.println("BOOT: Sprint 6 - Full Pipeline Integration Running");
+  Serial.println("BOOT: Sprint 6 (Fixed) - Full Pipeline Integration Running");
 }
 
 void loop() {
